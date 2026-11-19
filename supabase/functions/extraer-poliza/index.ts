@@ -100,7 +100,8 @@ const RESPONSE_SCHEMA = {
       type: "STRING",
       nullable: true,
       description:
-        "Bien o riesgo asegurado (ej. placa del vehículo, dirección del inmueble, objeto del contrato). " +
+        "Bien o riesgo asegurado (ej. dirección del inmueble, objeto del contrato). " +
+        "Si es un vehículo (carro, moto, camión, remolque), escriba SOLO la placa (ej. ABC123), sin marca, modelo ni descripción. " +
         "Resúmalo en máximo 300 caracteres: nunca copie párrafos largos.",
     },
   },
