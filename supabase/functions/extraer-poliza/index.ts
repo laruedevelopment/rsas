@@ -102,6 +102,7 @@ const RESPONSE_SCHEMA = {
       description:
         "Bien o riesgo asegurado (ej. dirección del inmueble, objeto del contrato). " +
         "Si es un vehículo (carro, moto, camión, remolque), escriba SOLO la placa (ej. ABC123), sin marca, modelo ni descripción. " +
+        "Si la póliza es colectiva y asegura varios vehículos, escriba TODAS las placas separadas por coma (ej. ABC123, KTL356, DSR643), una por vehículo del documento. " +
         "Resúmalo en máximo 300 caracteres: nunca copie párrafos largos.",
     },
   },
