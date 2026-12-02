@@ -58,6 +58,30 @@ try {
   ok('el servidor guarda la ficha', !(await como('service_role', `insert into vehiculos_runt(placa, encontrado, soat_vence) values ('ABC123', true, '2027-01-01')`)).error);
   ok('el usuario la lee', (await como('authenticated', `select * from vehiculos_runt`)).filas?.length === 1);
   ok('el anónimo no lee', !!(await como('anon', `select * from vehiculos_runt`)).error);
+
+  const gestion = fs.readFileSync(path.join(AQUI, '../../migrations/20261203090000_runt_gestion.sql'), 'utf8');
+  await c.query(gestion);
+  await c.query(gestion);
+  ok('la migración de gestión corre dos veces', true);
+  const como2 = async (app, texto) => {
+    await c.query('begin');
+    try {
+      await c.query(`set local role authenticated; set local app.rol = '${app}'`);
+      const r = await c.query(texto);
+      await c.query('commit');
+      return { filas: r.rows, n: r.rowCount };
+    } catch (e) {
+      await c.query('rollback');
+      return { error: e.message };
+    }
+  };
+  const upsert = `insert into runt_gestion(placa, cliente_id, descartado, motivo) values ('ABC123', 5, true, 'VENDIDO')
+    on conflict (placa, cliente_id) do update set descartado = excluded.descartado, motivo = excluded.motivo`;
+  ok('el administrador descarta (y repite)', !(await como2('A', upsert)).error && !(await como2('A', upsert)).error);
+  ok('otro rol no descarta', !!(await como2('D', upsert)).error && (await como2('D', `update runt_gestion set descartado = false`)).n === 0);
+  ok('otro rol sí lo lee', (await como2('D', `select * from runt_gestion`)).filas?.length === 1);
+  ok('nadie borra desde la aplicación', !!(await como2('A', `delete from runt_gestion`)).error);
+  ok('motivo desconocido no entra', !!(await como2('A', `update runt_gestion set motivo = 'X'`)).error);
 } catch (e) {
   fail++;
   console.log('  FAIL error inesperado:', e.message);

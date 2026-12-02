@@ -50,13 +50,15 @@ const sesionDeLaPeticion = async (_r: Request) => (globalThis as any).__sesion()
 const tmp = path.join(AQUI, '_tmp_funcion.ts');
 fs.writeFileSync(tmp, fuente);
 
-let guardado = null, usadas = 0, cromaModo = 'ok';
+let guardado = null, usadas = 0, cromaModo = 'ok', gestion = [], sinTablaGestion = false;
 const cierres = [], llamadas = [];
 const json = (d, status = 200) => new Response(JSON.stringify(d), { status });
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url);
   if (u.startsWith('http://base')) {
-    if (u.includes('vw_polizas_busqueda')) return json([{ bien_asegurado: 'abc 123', obs_poliza: null, tipodoc_cliente: 'CC', doc_cliente: '63.456.789' }]);
+    if (u.includes('vw_polizas_busqueda')) return json([{ bien_asegurado: 'abc 123', obs_poliza: null, tipodoc_cliente: 'CC', doc_cliente: '63.456.789', cliente_id: 5 }]);
+    if (u.includes('runt_gestion?placa')) return sinTablaGestion ? json({ message: 'no existe' }, 404) : json(gestion);
+    if (u.includes('runt_gestion?on_conflict')) { gestion = [JSON.parse(init.body)]; return json([]); }
     if (u.includes('rpc/runt_reservar_cupo')) { if (usadas >= 2) return json(null); usadas++; return json(usadas); }
     if (u.includes('runt_consultas')) { cierres.push(JSON.parse(init.body).estado); if (cierres.at(-1) === 'E') usadas--; return json([]); }
     if (u.includes('vehiculos_runt?placa')) return json(guardado ? [guardado] : []);
@@ -69,6 +71,7 @@ globalThis.fetch = async (url, init = {}) => {
     return json({ job: { status: 'running', status_url: 'https://api.croma.run/jobs/j1' }, data: null }, 202);
   }
   if (cromaModo === 'falla') return json({ job: { status: 'failed' }, error: { code: 'runt_upstream' } }, 202);
+  if (cromaModo === 'no-esta') return json({ data: { found: false } });
   return json({ data });
 };
 await import(pathToFileURL(tmp));
@@ -95,6 +98,26 @@ try {
   guardado = null;
   const r6 = await pedir({ placa: 'ABC123', polizaId: 1 });
   ok('respeta el tope mensual', r6.s === 429 && /tope/.test(r6.error));
+
+  // Documento de otro propietario
+  const otroDoc = { tipo: 'CC', numero: '11.222.333' };
+  const ultimoEnviado = () => JSON.parse(llamadas.filter((l) => l.body).at(-1).body).document_number;
+  cromaModo = 'ok'; usadas = 0; guardado = null;
+  sinTablaGestion = true;
+  const n = llamadas.length;
+  ok('sin la migración no gasta cupo con otro documento', (await pedir({ placa: 'ABC123', polizaId: 1, propietario: otroDoc })).s === 503 && llamadas.length === n && usadas === 0);
+  ok('sin la migración la consulta normal sigue', (await pedir({ placa: 'ABC123', polizaId: 1 })).s === 200);
+  sinTablaGestion = false; usadas = 0;
+  ok('documento de propietario inválido', (await pedir({ placa: 'ABC123', polizaId: 1, propietario: { tipo: 'CC', numero: '' } })).s === 400);
+  cromaModo = 'no-esta';
+  const r7 = await pedir({ placa: 'ABC123', polizaId: 1, propietario: { tipo: 'CC', numero: '999888' } });
+  ok('un documento equivocado no borra lo encontrado ni se recuerda', r7.registro.encontrado === false && guardado.encontrado === true && gestion.length === 0);
+  cromaModo = 'ok'; usadas = 0;
+  const r8 = await pedir({ placa: 'ABC123', polizaId: 1, propietario: otroDoc });
+  ok('con el propietario correcto guarda y recuerda el documento', r8.s === 200 && ultimoEnviado() === '11222333' && gestion[0].documento === '11222333' && gestion[0].cliente_id === 5);
+  guardado = null;
+  await pedir({ placa: 'ABC123', polizaId: 1 });
+  ok('después consulta con el documento recordado', ultimoEnviado() === '11222333');
 } finally {
   fs.rmSync(tmp, { force: true });
 }

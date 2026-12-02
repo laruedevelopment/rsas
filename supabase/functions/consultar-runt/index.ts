@@ -93,7 +93,7 @@ Deno.serve(async (req: Request) => {
   if (sesion.rol !== "A") return jsonError("Solo el administrador puede consultar el RUNT.", 403);
   if (!CROMA_KEY) return jsonError("Falta guardar la llave de Croma (secreto CROMA_API_KEY).", 503);
 
-  let body: { placa?: string; polizaId?: number; forzar?: boolean };
+  let body: { placa?: string; polizaId?: number; forzar?: boolean; propietario?: { tipo?: string; numero?: string } };
   try {
     body = await req.json();
   } catch {
@@ -104,12 +104,28 @@ Deno.serve(async (req: Request) => {
   if (!placa || !Number.isInteger(polizaId) || polizaId <= 0) return jsonError("Falta la placa o la póliza.", 400);
 
   try {
-    // El documento sale de la base, no del navegador, y la placa debe ser de esa póliza.
-    const [p] = await (await base(`vw_polizas_busqueda?id=eq.${polizaId}&select=bien_asegurado,obs_poliza,tipodoc_cliente,doc_cliente`)).json();
+    // La placa debe ser de esa póliza. El documento sale de la base: el del cliente, o el del
+    // propietario si ya se guardó. Solo el administrador puede escribir uno distinto.
+    const [p] = await (await base(`vw_polizas_busqueda?id=eq.${polizaId}&select=bien_asegurado,obs_poliza,tipodoc_cliente,doc_cliente,cliente_id`)).json();
     if (!p) return jsonError("La póliza no existe.", 404);
     const textoPoliza = `${p.bien_asegurado ?? ""} ${p.obs_poliza ?? ""}`.toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!textoPoliza.includes(placa)) return jsonError("Esa placa no está en la póliza.", 400);
-    const doc = documentoParaRunt(p.tipodoc_cliente, p.doc_cliente);
+
+    const clienteId = Number(p.cliente_id) || null;
+    // null si la tabla todavía no existe: se sigue con el documento del cliente.
+    const gestion: { tipo_documento: string | null; documento: string | null }[] | null = clienteId
+      ? await base(`runt_gestion?placa=eq.${placa}&cliente_id=eq.${clienteId}&select=tipo_documento,documento`)
+        .then((r) => r.json()).catch(() => null)
+      : null;
+
+    const otro = body.propietario ? documentoParaRunt(body.propietario.tipo, body.propietario.numero) : null;
+    if (body.propietario) {
+      if (!otro) return jsonError("El documento del propietario no es válido.", 400);
+      // Se revisa antes de consultar: no gastar cupo si luego no se puede recordar el documento.
+      if (gestion === null) return jsonError("Para consultar con otro documento falta aplicar la migración runt_gestion.", 503);
+    }
+    const recordado = gestion?.[0]?.documento ? documentoParaRunt(gestion[0].tipo_documento, gestion[0].documento) : null;
+    const doc = otro ?? recordado ?? documentoParaRunt(p.tipodoc_cliente, p.doc_cliente);
     if (!doc) return jsonError("El cliente de la póliza no tiene un documento válido.", 400);
 
     const [guardado] = await (await base(`vehiculos_runt?placa=eq.${placa}&select=*`)).json();
@@ -142,7 +158,17 @@ Deno.serve(async (req: Request) => {
     // Solo los nombres de los campos que llegaron, nunca los valores.
     console.log(`consultar-runt: encontrado=${ficha.encontrado} campos=${Object.keys((datos ?? {}) as object).join(",")}`);
     await cerrarConsulta(id, ficha.encontrado ? "O" : "N");
-    await base("vehiculos_runt?on_conflict=placa", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify(registro) });
+    // Un documento de propietario equivocado no borra una ficha que ya se había encontrado.
+    if (!(otro && !ficha.encontrado && guardado?.encontrado)) {
+      await base("vehiculos_runt?on_conflict=placa", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify(registro) });
+    }
+    if (otro && ficha.encontrado) {
+      await base("runt_gestion?on_conflict=placa,cliente_id", {
+        method: "POST",
+        headers: { prefer: "resolution=merge-duplicates" },
+        body: JSON.stringify({ placa, cliente_id: clienteId, tipo_documento: otro.tipo, documento: otro.numero, usuario_id: Number(sesion.id), fecha: new Date().toISOString() }),
+      });
+    }
     return jsonOk({ registro, guardado: false });
   } catch (e) {
     console.error("consultar-runt: error inesperado", e);
