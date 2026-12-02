@@ -1,0 +1,151 @@
+// Edge Function: consultar-runt
+//
+// Consulta un vehículo en el RUNT (por medio de Croma) con la placa y el documento del cliente
+// de la póliza, y guarda la ficha. La llave de Croma vive solo aquí (secreto CROMA_API_KEY).
+// Cada consulta gasta cupo: hay tope mensual (secreto RUNT_TOPE_MENSUAL, por defecto 100) y lo
+// ya consultado se reutiliza. Solo el Administrador.
+
+import { CORS_HEADERS, jsonError, jsonOk, sesionDeLaPeticion } from "../_shared/comun.ts";
+import { documentoParaRunt, extraerFicha, normalizarPlaca, sirveGuardado } from "../_shared/runt.ts";
+
+const CROMA = "https://api.croma.run";
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const CROMA_KEY = Deno.env.get("CROMA_API_KEY") ?? "";
+const TOPE = Number(Deno.env.get("RUNT_TOPE_MENSUAL") ?? "100") || 100;
+const PLAZO_MS = 100_000;
+
+async function base(ruta: string, init: RequestInit = {}): Promise<Response> {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${ruta}`, {
+    ...init,
+    headers: { apikey: SERVICE_ROLE_KEY, authorization: `Bearer ${SERVICE_ROLE_KEY}`, "content-type": "application/json", ...(init.headers ?? {}) },
+  });
+  if (!res.ok) throw new Error(`base ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return res;
+}
+
+const cerrarConsulta = (id: number, estado: "O" | "N" | "T" | "E", detalle: string | null = null) =>
+  base(`runt_consultas?id=eq.${id}`, { method: "PATCH", body: JSON.stringify({ estado, detalle, ffin: new Date().toISOString() }) })
+    .catch((e) => console.error("consultar-runt: no se cerró la consulta", e));
+
+class ErrorCroma extends Error {
+  estado: "E" | "T";
+  http: number;
+  constructor(estado: "E" | "T", mensaje: string, http: number) {
+    super(mensaje);
+    this.estado = estado;
+    this.http = http;
+  }
+}
+
+type Respuesta = { data?: unknown; job?: { status?: string; status_url?: string }; error?: { code?: string; message?: string } | null };
+
+function mensajeDe(status: number, cuerpo: Respuesta): string {
+  if (status === 401) return "La llave de Croma no es válida.";
+  if (status === 402) return "Se acabaron los créditos de Croma de este período.";
+  if (status === 429) return "Croma pide esperar un momento. Intente de nuevo en un minuto.";
+  if (status >= 500) return "El RUNT no respondió. No se gastó cupo; intente más tarde.";
+  return `Croma no aceptó la consulta (${cuerpo.error?.code ?? status}).`;
+}
+
+async function consultarCroma(placa: string, tipo: string, numero: string): Promise<unknown> {
+  const inicio = Date.now();
+  const dia = new Date().toISOString().slice(0, 10);
+  const auth = { Authorization: `Bearer ${CROMA_KEY}`, "Content-Type": "application/json" };
+  let res: Response;
+  try {
+    res = await fetch(`${CROMA}/co/runt/vehicle-by-plate/v1`, {
+      method: "POST",
+      // La misma clave el mismo día devuelve el mismo trabajo: reintentar no cobra dos veces.
+      headers: { ...auth, Prefer: "wait=50", "Idempotency-Key": `segurapp-${placa}-${numero}-${dia}` },
+      body: JSON.stringify({ plate: placa, document_number: numero, document_type: tipo }),
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch {
+    throw new ErrorCroma("T", "Croma no respondió a tiempo. Intente de nuevo en unos minutos.", 504);
+  }
+  let cuerpo = await res.json().catch(() => ({})) as Respuesta;
+  if (res.status !== 200 && res.status !== 202) throw new ErrorCroma("E", mensajeDe(res.status, cuerpo), res.status === 402 ? 402 : 502);
+  if (res.status === 200 && !cuerpo.job) return cuerpo.data;
+  // La consulta sigue en proceso: se pregunta hasta que termine o se acabe el plazo.
+  while (cuerpo.job) {
+    const estado = cuerpo.job.status;
+    if (estado === "completed") return cuerpo.data;
+    if (estado === "failed" || estado === "canceled" || estado === "expired") {
+      throw new ErrorCroma("E", "El RUNT no pudo responder esta consulta. No se gastó cupo; intente más tarde.", 502);
+    }
+    const url = cuerpo.job.status_url ?? "";
+    if (!url.startsWith(`${CROMA}/jobs/`) || Date.now() - inicio > PLAZO_MS) break;
+    await new Promise((r) => setTimeout(r, 2500));
+    const p = await fetch(url, { headers: auth, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    if (!p || !p.ok) continue;
+    cuerpo = await p.json().catch(() => cuerpo) as Respuesta;
+  }
+  throw new ErrorCroma("T", "La consulta sigue en proceso en el RUNT. Intente de nuevo en unos minutos.", 504);
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
+  if (req.method !== "POST") return jsonError("Método no permitido.", 405);
+
+  const sesion = await sesionDeLaPeticion(req);
+  if (!sesion) return jsonError("Su sesión no es válida o ya venció. Inicie sesión de nuevo.", 401);
+  if (sesion.rol !== "A") return jsonError("Solo el administrador puede consultar el RUNT.", 403);
+  if (!CROMA_KEY) return jsonError("Falta guardar la llave de Croma (secreto CROMA_API_KEY).", 503);
+
+  let body: { placa?: string; polizaId?: number; forzar?: boolean };
+  try {
+    body = await req.json();
+  } catch {
+    return jsonError("Petición inválida.", 400);
+  }
+  const placa = normalizarPlaca(body.placa);
+  const polizaId = Number(body.polizaId);
+  if (!placa || !Number.isInteger(polizaId) || polizaId <= 0) return jsonError("Falta la placa o la póliza.", 400);
+
+  try {
+    // El documento sale de la base, no del navegador, y la placa debe ser de esa póliza.
+    const [p] = await (await base(`vw_polizas_busqueda?id=eq.${polizaId}&select=bien_asegurado,obs_poliza,tipodoc_cliente,doc_cliente`)).json();
+    if (!p) return jsonError("La póliza no existe.", 404);
+    const textoPoliza = `${p.bien_asegurado ?? ""} ${p.obs_poliza ?? ""}`.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!textoPoliza.includes(placa)) return jsonError("Esa placa no está en la póliza.", 400);
+    const doc = documentoParaRunt(p.tipodoc_cliente, p.doc_cliente);
+    if (!doc) return jsonError("El cliente de la póliza no tiene un documento válido.", 400);
+
+    const [guardado] = await (await base(`vehiculos_runt?placa=eq.${placa}&select=*`)).json();
+    if (guardado && !body.forzar && guardado.documento === doc.numero && sirveGuardado(guardado, new Date())) {
+      return jsonOk({ registro: guardado, guardado: true });
+    }
+
+    const id = await (await base("rpc/runt_reservar_cupo", { method: "POST", body: JSON.stringify({ p_usuario: Number(sesion.id), p_placa: placa, p_tope: TOPE }) })).json();
+    if (id === null) return jsonError(`Se llegó al tope de ${TOPE} consultas del mes.`, 429);
+    if (id === 0) return jsonError("Esa placa se está consultando en este momento.", 409);
+
+    let datos: unknown;
+    try {
+      datos = await consultarCroma(placa, doc.tipo, doc.numero);
+    } catch (e) {
+      const err = e instanceof ErrorCroma ? e : new ErrorCroma("E", "No se pudo consultar el RUNT.", 502);
+      await cerrarConsulta(id, err.estado, err.message);
+      return jsonError(err.message, err.http);
+    }
+
+    const ficha = extraerFicha(datos);
+    const registro = {
+      placa,
+      ...ficha,
+      consultado_en: new Date().toISOString(),
+      usuario_id: Number(sesion.id),
+      tipo_documento: doc.tipo,
+      documento: doc.numero,
+    };
+    // Solo los nombres de los campos que llegaron, nunca los valores.
+    console.log(`consultar-runt: encontrado=${ficha.encontrado} campos=${Object.keys((datos ?? {}) as object).join(",")}`);
+    await cerrarConsulta(id, ficha.encontrado ? "O" : "N");
+    await base("vehiculos_runt?on_conflict=placa", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify(registro) });
+    return jsonOk({ registro, guardado: false });
+  } catch (e) {
+    console.error("consultar-runt: error inesperado", e);
+    return jsonError("No se pudo completar la consulta. Revise que la migración del RUNT esté aplicada.", 500);
+  }
+});
