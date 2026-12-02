@@ -28,7 +28,23 @@ const RESPONSE_SCHEMA = {
         "ANEXO siempre al final como último segmento, aunque sea 0. Nunca espacios. " +
         "Ej.: Póliza '400-97-994000000046' + Anexo '6' → '400-97-994000000046-6'; " +
         "'B-100071475' + Anexo '0' → 'B-100071475-0'. Si el documento no tiene campo de " +
-        "anexo, el número tal cual (con guiones en lugar de espacios).",
+        "anexo, el número tal cual (con guiones en lugar de espacios). En HDI Seguros (antes " +
+        "Liberty) el anexo es la casilla DOCUMENTO (ver hdi_documento).",
+    },
+    hdi_poliza: {
+      type: "STRING",
+      nullable: true,
+      description:
+        "SOLO pólizas de HDI Seguros / Liberty: el número de la casilla 'PÓLIZA' del " +
+        "encabezado, solo dígitos, sin el ramo ni el producto. En otras aseguradoras, null.",
+    },
+    hdi_documento: {
+      type: "STRING",
+      nullable: true,
+      description:
+        "SOLO pólizas de HDI Seguros / Liberty: el número de la casilla 'DOCUMENTO' del " +
+        "encabezado (junto a RAMO, PRODUCTO, PÓLIZA y CERTIFICADO). Es el anexo. NO es la " +
+        "casilla 'CERTIFICADO' ni la cédula del cliente. En otras aseguradoras, null.",
     },
     nombre_cliente: {
       type: "STRING",
@@ -90,8 +106,18 @@ const RESPONSE_SCHEMA = {
         "Cumplimiento. Con el catálogo, usa la fila de esa aseguradora cuyo producto sea de " +
         "seriedad.",
     },
-    fecha_inicio: { type: "STRING", nullable: true, description: "Inicio de vigencia, YYYY-MM-DD." },
-    fecha_fin: { type: "STRING", nullable: true, description: "Fin de vigencia, YYYY-MM-DD." },
+    fecha_inicio: {
+      type: "STRING",
+      nullable: true,
+      description:
+        "Inicio de vigencia, YYYY-MM-DD. Si el documento trae 'Vigencia del seguro' y " +
+        "'Vigencia documento' (HDI), use la de 'Vigencia documento'.",
+    },
+    fecha_fin: {
+      type: "STRING",
+      nullable: true,
+      description: "Fin de vigencia, YYYY-MM-DD, de la misma vigencia que fecha_inicio.",
+    },
     fecha_expedicion: { type: "STRING", nullable: true, description: "Fecha de expedición/emisión, YYYY-MM-DD." },
     prima: { type: "NUMBER", nullable: true, description: "Valor de la prima (campo 'Prima' del documento)." },
     valor_asegurado: { type: "NUMBER", nullable: true, description: "Valor asegurado." },
@@ -135,6 +161,10 @@ const INSTRUCCIONES_BASE =
   "nombre_cliente/doc_cliente y el segundo en asegurado/beneficiario.\n" +
   "- Si el objeto, las observaciones o los comentarios de una garantía mencionan " +
   "'seriedad' (de la oferta), es una póliza de seriedad, no de cumplimiento.\n" +
+  "- HDI Seguros (antes Liberty Seguros): el encabezado trae RAMO, PRODUCTO, PÓLIZA, " +
+  "CERTIFICADO y DOCUMENTO. El anexo es la casilla DOCUMENTO, no CERTIFICADO. Ej.: PÓLIZA " +
+  "'12345678', CERTIFICADO '0', DOCUMENTO '3' → hdi_poliza '12345678', hdi_documento '3', " +
+  "nro_poliza '12345678-3'.\n" +
   "- Si un valor monetario aparece oculto con asteriscos (por ejemplo ****) o no se puede leer, " +
   "devuélvalo como null. Nunca escriba cadenas largas de ceros ni más de 2 decimales.\n" +
   "- Los NIT y cédulas deben copiarse DÍGITO POR DÍGITO, uno por uno, tal como están impresos, y " +
@@ -208,6 +238,24 @@ function ajustarTotal(datos: unknown): unknown {
   return d;
 }
 
+/// En HDI (antes Liberty) el número se arma aquí con las casillas PÓLIZA y DOCUMENTO (el
+/// anexo), para que no se confunda con la casilla CERTIFICADO que está al lado.
+function ajustarNumeroHdi(datos: unknown): unknown {
+  if (!datos || typeof datos !== "object") return datos;
+  const d = datos as Record<string, unknown>;
+  const digitos = (v: unknown) => (typeof v === "string" ? v.replace(/\D/g, "") : "");
+  const poliza = digitos(d.hdi_poliza);
+  const anexo = digitos(d.hdi_documento);
+  const esHdi = /\b(HDI|LIBERTY)\b/i.test(String(d.nombre_aseguradora ?? ""));
+  // El documento es un consecutivo corto: algo largo sería otra cosa (cédula, recibo).
+  if (esHdi && poliza.length >= 5 && anexo.length >= 1 && anexo.length <= 3) {
+    d.nro_poliza = `${poliza}-${Number(anexo)}`;
+  }
+  delete d.hdi_poliza;
+  delete d.hdi_documento;
+  return d;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
   if (req.method !== "POST") return jsonError("Método no permitido.", 405);
@@ -263,7 +311,7 @@ Deno.serve(async (req: Request) => {
       `extraer-poliza: leído nro=${r.nro_poliza ?? "-"} tomador="${r.nombre_cliente ?? "-"}" doc="${r.doc_cliente ?? "-"}" ` +
         `asegurado_doc="${r.doc_asegurado ?? "-"}" beneficiario_doc="${r.doc_beneficiario ?? "-"}"`,
     );
-    return jsonOk(ajustarTotal(resultado.datos));
+    return jsonOk(ajustarTotal(ajustarNumeroHdi(resultado.datos)));
   } catch (e) {
     console.error("extraer-poliza: error inesperado", e);
     return jsonError("No se pudo procesar el archivo. Intente de nuevo.", 500);
