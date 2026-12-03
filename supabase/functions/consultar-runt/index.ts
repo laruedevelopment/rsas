@@ -29,6 +29,20 @@ const cerrarConsulta = (id: number, estado: "O" | "N" | "T" | "E", detalle: stri
   base(`runt_consultas?id=eq.${id}`, { method: "PATCH", body: JSON.stringify({ estado, detalle, ffin: new Date().toISOString() }) })
     .catch((e) => console.error("consultar-runt: no se cerró la consulta", e));
 
+/**
+ * Deja un solo recordatorio de SOAT con la fecha del RUNT. Si algo falla (o la migración no está)
+ * la consulta sigue igual: solo no habrá recordatorio.
+ */
+const recordar = (polizaId: number, placa: string, vence: unknown, usuario: number) =>
+  typeof vence !== "string" || !vence
+    ? Promise.resolve(null)
+    : base("rpc/soat_recordatorio_guardar", { method: "POST", body: JSON.stringify({ p_poliza_id: polizaId, p_placa: placa, p_vence: vence, p_usuario: usuario }) })
+      .then((r) => r.json())
+      .catch((e) => {
+        console.error("consultar-runt: no se guardó el recordatorio", e);
+        return null;
+      });
+
 class ErrorCroma extends Error {
   estado: "E" | "T";
   http: number;
@@ -139,10 +153,12 @@ Deno.serve(async (req: Request) => {
     }
     // null si la tabla todavía no existe: se sigue con el documento del cliente.
     const gestion: { tipo_documento: string | null; documento: string | null }[] | null = clienteId
-      ? await base(`runt_gestion?placa=eq.${placa}&cliente_id=eq.${clienteId}&select=tipo_documento,documento`)
+      ? await base(`runt_gestion?placa=eq.${placa}&cliente_id=eq.${clienteId}&select=tipo_documento,documento,descartado`)
         .then((r) => r.json()).catch(() => null)
       : null;
 
+    // Un vehículo descartado no genera recordatorios.
+    const sinRecordatorio = (gestion?.[0] as { descartado?: boolean } | undefined)?.descartado === true;
     const otro = body.propietario ? documentoParaRunt(body.propietario.tipo, body.propietario.numero) : null;
     if (body.propietario) {
       if (!otro) return jsonError("El documento del propietario no es válido.", 400);
@@ -158,7 +174,8 @@ Deno.serve(async (req: Request) => {
     // se consultó con el dígito de verificación.
     const mismoDocumento = guardado && (guardado.documento === doc.numero || (guardado.encontrado && guardado.documento === doc.alterno));
     if (mismoDocumento && !body.forzar && sirveGuardado(guardado, new Date())) {
-      return jsonOk({ registro: guardado, guardado: true });
+      const recordatorio = sinRecordatorio ? null : await recordar(polizaId, placa, guardado.soat_vence, Number(sesion.id));
+      return jsonOk({ registro: guardado, guardado: true, recordatorio });
     }
 
     // NIT: primero con el dígito de verificación y, si no aparece, sin él (como lo describe Croma).
@@ -210,7 +227,8 @@ Deno.serve(async (req: Request) => {
         body: JSON.stringify({ placa, cliente_id: clienteId, tipo_documento: otro.tipo, documento: usado, usuario_id: Number(sesion.id), fecha: new Date().toISOString() }),
       });
     }
-    return jsonOk({ registro, guardado: false });
+    const recordatorio = sinRecordatorio || !ficha.encontrado ? null : await recordar(polizaId, placa, ficha.soat_vence, Number(sesion.id));
+    return jsonOk({ registro, guardado: false, recordatorio });
   } catch (e) {
     console.error("consultar-runt: error inesperado", e);
     return jsonError("No se pudo completar la consulta. Revise que la migración del RUNT esté aplicada.", 500);

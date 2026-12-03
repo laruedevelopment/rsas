@@ -55,12 +55,13 @@ const sesionDeLaPeticion = async (_r: Request) => (globalThis as any).__sesion()
 const tmp = path.join(AQUI, '_tmp_funcion.ts');
 fs.writeFileSync(tmp, fuente);
 
-let guardado = null, usadas = 0, cromaModo = 'ok', gestion = [], sinTablaGestion = false, docPoliza = {}, soatsRegistrados = [];
+let guardado = null, usadas = 0, cromaModo = 'ok', gestion = [], sinTablaGestion = false, docPoliza = {}, soatsRegistrados = [], rpcRecordatorio = [], sinFuncionRecordatorio = false;
 const cierres = [], llamadas = [];
 const json = (d, status = 200) => new Response(JSON.stringify(d), { status });
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url);
   if (u.startsWith('http://base')) {
+    if (u.includes('rpc/soat_recordatorio_guardar')) { if (sinFuncionRecordatorio) return json({ message: 'no existe' }, 404); rpcRecordatorio.push(JSON.parse(init.body)); return json({ accion: 'creado', id: 9 }); }
     if (u.includes('ilike.*SOAT*')) return json(soatsRegistrados);
     if (u.includes('vw_polizas_busqueda')) return json([{ bien_asegurado: 'abc 123', obs_poliza: null, tipodoc_cliente: 'CC', doc_cliente: '63.456.789', cliente_id: 5, ...docPoliza }]);
     if (u.includes('runt_gestion?placa')) return sinTablaGestion ? json({ message: 'no existe' }, 404) : json(gestion);
@@ -146,6 +147,20 @@ try {
   guardado = null; cromaModo = 'no-esta'; usadas = 0;
   const n2 = await pedir({ placa: 'ABC123', polizaId: 1 });
   ok('NIT: si no está de ninguna forma, queda guardado con el dígito', n2.registro.encontrado === false && guardado.documento === '8001972684');
+
+  // Recordatorio automático de SOAT
+  rol = 'A'; cromaModo = 'ok'; gestion = []; guardado = null; usadas = 0; docPoliza = {}; rpcRecordatorio = [];
+  const r9 = await pedir({ placa: 'ABC123', polizaId: 1 });
+  ok('al encontrar el SOAT guarda el recordatorio', r9.recordatorio?.accion === 'creado' && rpcRecordatorio[0].p_vence === '2027-03-04' && rpcRecordatorio[0].p_poliza_id === 1);
+  const r10 = await pedir({ placa: 'ABC123', polizaId: 1 });
+  ok('lo ya consultado también lo asegura', r10.guardado === true && rpcRecordatorio.length === 2);
+  gestion = [{ descartado: true }]; guardado = null; usadas = 0; rpcRecordatorio = [];
+  await pedir({ placa: 'ABC123', polizaId: 1 });
+  ok('un vehículo descartado no genera recordatorio', rpcRecordatorio.length === 0);
+  gestion = []; guardado = null; usadas = 0; sinFuncionRecordatorio = true;
+  const r11 = await pedir({ placa: 'ABC123', polizaId: 1 });
+  ok('sin la migración la consulta sigue igual', r11.s === 200 && r11.registro.encontrado === true && r11.recordatorio === null);
+  sinFuncionRecordatorio = false;
 
   // Consulta automática al guardar una póliza nueva
   const reciente = { nombre_ramo: 'LIVIANOS', nombre_prod: 'AUTOMOVILES', fcreado: new Date().toISOString() };
