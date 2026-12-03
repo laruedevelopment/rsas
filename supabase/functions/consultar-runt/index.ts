@@ -3,10 +3,11 @@
 // Consulta un vehículo en el RUNT (por medio de Croma) con la placa y el documento del cliente
 // de la póliza, y guarda la ficha. La llave de Croma vive solo aquí (secreto CROMA_API_KEY).
 // Cada consulta gasta cupo: hay tope mensual (secreto RUNT_TOPE_MENSUAL, por defecto 100) y lo
-// ya consultado se reutiliza. Solo el Administrador.
+// ya consultado se reutiliza. Solo el Administrador, salvo la consulta automática al guardar una
+// póliza nueva de vehículo (cualquier usuario, solo sobre pólizas recién creadas).
 
 import { CORS_HEADERS, jsonError, jsonOk, sesionDeLaPeticion } from "../_shared/comun.ts";
-import { documentoParaRunt, extraerFicha, normalizarPlaca, sirveGuardado } from "../_shared/runt.ts";
+import { DIAS_SOAT_VIGENTE, documentoParaRunt, esPolizaDeVehiculo, extraerFicha, normalizarPlaca, sirveGuardado } from "../_shared/runt.ts";
 
 const CROMA = "https://api.croma.run";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
@@ -90,14 +91,20 @@ Deno.serve(async (req: Request) => {
 
   const sesion = await sesionDeLaPeticion(req);
   if (!sesion) return jsonError("Su sesión no es válida o ya venció. Inicie sesión de nuevo.", 401);
-  if (sesion.rol !== "A") return jsonError("Solo el administrador puede consultar el RUNT.", 403);
-  if (!CROMA_KEY) return jsonError("Falta guardar la llave de Croma (secreto CROMA_API_KEY).", 503);
 
-  let body: { placa?: string; polizaId?: number; forzar?: boolean; propietario?: { tipo?: string; numero?: string } };
+  let body: { placa?: string; polizaId?: number; forzar?: boolean; automatica?: boolean; propietario?: { tipo?: string; numero?: string } };
   try {
     body = await req.json();
   } catch {
     return jsonError("Petición inválida.", 400);
+  }
+  const automatica = body.automatica === true;
+  if (sesion.rol !== "A" && !automatica) return jsonError("Solo el administrador puede consultar el RUNT.", 403);
+  if (!CROMA_KEY) return jsonError("Falta guardar la llave de Croma (secreto CROMA_API_KEY).", 503);
+  // La automática no escoge documento ni obliga a repetir.
+  if (automatica) {
+    body.propietario = undefined;
+    body.forzar = false;
   }
   const placa = normalizarPlaca(body.placa);
   const polizaId = Number(body.polizaId);
@@ -106,12 +113,30 @@ Deno.serve(async (req: Request) => {
   try {
     // La placa debe ser de esa póliza. El documento sale de la base: el del cliente, o el del
     // propietario si ya se guardó. Solo el administrador puede escribir uno distinto.
-    const [p] = await (await base(`vw_polizas_busqueda?id=eq.${polizaId}&select=bien_asegurado,obs_poliza,tipodoc_cliente,doc_cliente,cliente_id`)).json();
+    const [p] = await (await base(`vw_polizas_busqueda?id=eq.${polizaId}&select=bien_asegurado,obs_poliza,tipodoc_cliente,doc_cliente,cliente_id,nombre_ramo,nombre_prod,fcreado`)).json();
     if (!p) return jsonError("La póliza no existe.", 404);
     const textoPoliza = `${p.bien_asegurado ?? ""} ${p.obs_poliza ?? ""}`.toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!textoPoliza.includes(placa)) return jsonError("Esa placa no está en la póliza.", 400);
 
     const clienteId = Number(p.cliente_id) || null;
+
+    if (automatica) {
+      // Margen amplio: fcreado puede venir sin zona horaria.
+      const horas = (Date.now() - Date.parse(String(p.fcreado))) / 3_600_000;
+      if (!(horas < 48)) return jsonError("La consulta automática es solo para pólizas recién creadas.", 403);
+      if (!esPolizaDeVehiculo(p.nombre_ramo, p.nombre_prod)) return jsonOk({ omitida: "no_vehiculo" });
+      const limite = new Date(Date.now() + DIAS_SOAT_VIGENTE * 86_400_000).toISOString().slice(0, 10);
+      // SOAT vigente ya conocido: el registrado al mismo cliente o el que dijo antes el RUNT.
+      const soats: { bien_asegurado: string | null; ffin_poliza: string }[] = clienteId
+        ? await (await base(`vw_polizas_busqueda?cliente_id=eq.${clienteId}&estado_poliza_id=neq.A&ffin_poliza=gt.${limite}&or=(nombre_ramo.ilike.*SOAT*,nombre_prod.ilike.*SOAT*)&select=bien_asegurado,ffin_poliza`)).json()
+        : [];
+      const [conocido] = await (await base(`vehiculos_runt?placa=eq.${placa}&select=soat_vence`)).json();
+      const fechas = soats
+        .filter((s) => String(s.bien_asegurado ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").includes(placa))
+        .map((s) => String(s.ffin_poliza).slice(0, 10));
+      if (conocido?.soat_vence > limite) fechas.push(conocido.soat_vence);
+      if (fechas.length) return jsonOk({ omitida: "soat_vigente", soatVence: fechas.sort().at(-1) });
+    }
     // null si la tabla todavía no existe: se sigue con el documento del cliente.
     const gestion: { tipo_documento: string | null; documento: string | null }[] | null = clienteId
       ? await base(`runt_gestion?placa=eq.${placa}&cliente_id=eq.${clienteId}&select=tipo_documento,documento`)

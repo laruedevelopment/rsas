@@ -56,6 +56,15 @@ export function documentoParaRunt(tipo: unknown, doc: unknown): DocumentoRunt | 
   return n.length >= 3 && n.length <= 30 ? { tipo: t, numero: n } : null;
 }
 
+/** ¿Una póliza de este ramo o producto asegura un vehículo? (los SOAT y recordatorios no cuentan). */
+export function esPolizaDeVehiculo(ramo: unknown, producto: unknown): boolean {
+  const t = `${ramo ?? ""} ${producto ?? ""}`.toUpperCase();
+  return /LIVIANOS|PESADOS|AUTOM|MOTO/.test(t) && !/SOAT|RECORDATORIO/.test(t);
+}
+
+/** Con más de estos días por delante el SOAT está vigente y no hace falta consultar. */
+export const DIAS_SOAT_VIGENTE = 45;
+
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? v as Obj : {});
 const lista = (v: unknown): Obj[] => (Array.isArray(v) ? v.map(obj) : []);

@@ -55,12 +55,13 @@ const sesionDeLaPeticion = async (_r: Request) => (globalThis as any).__sesion()
 const tmp = path.join(AQUI, '_tmp_funcion.ts');
 fs.writeFileSync(tmp, fuente);
 
-let guardado = null, usadas = 0, cromaModo = 'ok', gestion = [], sinTablaGestion = false, docPoliza = {};
+let guardado = null, usadas = 0, cromaModo = 'ok', gestion = [], sinTablaGestion = false, docPoliza = {}, soatsRegistrados = [];
 const cierres = [], llamadas = [];
 const json = (d, status = 200) => new Response(JSON.stringify(d), { status });
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url);
   if (u.startsWith('http://base')) {
+    if (u.includes('ilike.*SOAT*')) return json(soatsRegistrados);
     if (u.includes('vw_polizas_busqueda')) return json([{ bien_asegurado: 'abc 123', obs_poliza: null, tipodoc_cliente: 'CC', doc_cliente: '63.456.789', cliente_id: 5, ...docPoliza }]);
     if (u.includes('runt_gestion?placa')) return sinTablaGestion ? json({ message: 'no existe' }, 404) : json(gestion);
     if (u.includes('runt_gestion?on_conflict')) { gestion = [JSON.parse(init.body)]; return json([]); }
@@ -145,6 +146,23 @@ try {
   guardado = null; cromaModo = 'no-esta'; usadas = 0;
   const n2 = await pedir({ placa: 'ABC123', polizaId: 1 });
   ok('NIT: si no está de ninguna forma, queda guardado con el dígito', n2.registro.encontrado === false && guardado.documento === '8001972684');
+
+  // Consulta automática al guardar una póliza nueva
+  const reciente = { nombre_ramo: 'LIVIANOS', nombre_prod: 'AUTOMOVILES', fcreado: new Date().toISOString() };
+  const auto = { placa: 'ABC123', polizaId: 1, automatica: true };
+  rol = 'D'; cromaModo = 'ok'; gestion = []; guardado = null; usadas = 0; docPoliza = reciente; m = llamadas.length;
+  const a1 = await pedir({ ...auto, forzar: true, propietario: { tipo: 'CC', numero: '999888' } });
+  ok('automática: la puede disparar un digitador, con el documento del cliente', a1.s === 200 && a1.registro.encontrado === true && enviados(m) === '63456789');
+  ok('sin ser automática, el digitador sigue sin poder', (await pedir({ placa: 'ABC123', polizaId: 1 })).s === 403);
+  docPoliza = { ...reciente, fcreado: '2026-01-01T10:00:00' }; guardado = null; m = llamadas.length;
+  ok('automática: no sirve para pólizas viejas', (await pedir(auto)).s === 403 && llamadas.length === m);
+  docPoliza = { ...reciente, nombre_ramo: 'HOGAR', nombre_prod: 'HOGAR' };
+  ok('automática: solo vehículos', (await pedir(auto)).omitida === 'no_vehiculo' && llamadas.length === m);
+  docPoliza = reciente; usadas = 0; soatsRegistrados = [{ bien_asegurado: 'abc 123', ffin_poliza: '2099-05-01' }];
+  const a2 = await pedir(auto);
+  ok('automática: con SOAT vigente registrado no consulta', a2.omitida === 'soat_vigente' && a2.soatVence === '2099-05-01' && llamadas.length === m && usadas === 0);
+  soatsRegistrados = []; guardado = { encontrado: true, soat_vence: '2099-01-01', documento: 'otro', consultado_en: new Date().toISOString() };
+  ok('automática: con SOAT vigente según el RUNT tampoco', (await pedir(auto)).omitida === 'soat_vigente' && llamadas.length === m);
 } finally {
   fs.rmSync(tmp, { force: true });
 }
