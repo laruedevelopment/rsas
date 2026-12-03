@@ -8,16 +8,51 @@ export function normalizarPlaca(v: unknown): string | null {
 
 const TIPOS = ["CC", "CE", "TI", "RC", "PA", "NIT", "PPT"];
 
-/** Documento como lo pide Croma: sin puntos ni ceros a la izquierda y el NIT sin dígito de verificación. */
-export function documentoParaRunt(tipo: unknown, doc: unknown): { tipo: string; numero: string } | null {
+/** Dígito de verificación de un NIT (algoritmo de la DIAN). */
+export function digitoVerificacion(base: string): string {
+  const pesos = [3, 7, 13, 17, 19, 23, 29, 37, 41, 43, 47, 53, 59, 67, 71];
+  const suma = [...base].reverse().reduce((s, d, i) => s + Number(d) * (pesos[i] ?? 0), 0);
+  const r = suma % 11;
+  return String(r > 1 ? 11 - r : r);
+}
+
+/** Separa un NIT en número y dígito de verificación; si no lo trae escrito, se calcula. */
+function partirNit(texto: string): { base: string; dv: string } | null {
+  const conSeparador = texto.match(/^(.*\d)\s*[-\u2013\s]\s*(\d)$/);
+  if (conSeparador) {
+    const base = conSeparador[1].replace(/\D/g, "").replace(/^0+/, "");
+    if (base.length >= 6) return { base, dv: conSeparador[2] };
+  }
+  const n = texto.replace(/\D/g, "").replace(/^0+/, "");
+  if (n.length < 3) return null;
+  const resto = n.slice(0, -1), ultimo = n.slice(-1);
+  // Escrito de corrido: 10 dígitos que empiezan en 8 o 9, o un número cuyo último dígito verifica el resto.
+  // Nueve dígitos que empiezan en 8 o 9 son el NIT de una empresa sin su dígito.
+  const traeDv = /^[89]\d{9}$/.test(n) || (n.length >= 9 && !/^[89]\d{8}$/.test(n) && digitoVerificacion(resto) === ultimo);
+  return traeDv ? { base: resto, dv: ultimo } : { base: n, dv: digitoVerificacion(n) };
+}
+
+export interface DocumentoRunt {
+  tipo: string;
+  numero: string;
+  /** Solo NIT: el mismo número sin el dígito de verificación, por si con él no aparece. */
+  alterno?: string;
+}
+
+/**
+ * Documento para consultar: sin puntos, guiones ni espacios, ni ceros a la izquierda. En el NIT el
+ * dígito de verificación hace parte del número.
+ */
+export function documentoParaRunt(tipo: unknown, doc: unknown): DocumentoRunt | null {
   let t = String(tipo ?? "").toUpperCase().replace(/[^A-Z]/g, "");
   if (!TIPOS.includes(t)) t = t.includes("NIT") ? "NIT" : "CC";
-  let texto = String(doc ?? "").trim();
-  if (t === "NIT") texto = texto.split("-")[0];
-  let n = texto.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  // NIT escrito de corrido con su dígito de verificación (9 + 1).
-  if (t === "NIT" && /^[89][0-9]{9}$/.test(n)) n = n.slice(0, 9);
-  n = n.replace(/^0+/, "");
+  const texto = String(doc ?? "").trim();
+  if (t === "NIT") {
+    const nit = partirNit(texto);
+    const numero = nit ? nit.base + nit.dv : "";
+    return nit && numero.length <= 30 ? { tipo: t, numero, alterno: nit.base } : null;
+  }
+  const n = texto.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^0+/, "");
   return n.length >= 3 && n.length <= 30 ? { tipo: t, numero: n } : null;
 }
 

@@ -15,7 +15,12 @@ const ok = (nombre, cond, extra = '') => {
 
 ok('placa normalizada', runt.normalizarPlaca(' abc-123 ') === 'ABC123' && runt.normalizarPlaca('XYZ12D') === 'XYZ12D' && runt.normalizarPlaca('HOLA') === null);
 ok('cédula sin puntos ni ceros', runt.documentoParaRunt('CC', '0.063.456.789').numero === '63456789');
-ok('NIT sin dígito de verificación', runt.documentoParaRunt('NIT', '900456789-1').numero === '900456789' && runt.documentoParaRunt('NIT', '900.456.789 1').numero === '900456789' && runt.documentoParaRunt('NIT', '900456789').numero === '900456789');
+const nit = (t) => { const d = runt.documentoParaRunt('NIT', t); return `${d.numero}/${d.alterno}`; };
+ok('dígito de verificación de la DIAN', runt.digitoVerificacion('800197268') === '4' && runt.digitoVerificacion('899999068') === '1');
+ok('NIT con su dígito y sin puntos ni guiones', ['800.197.268-4', '800197268 4', '8001972684', ' 800197268 - 4 '].every((t) => nit(t) === '8001972684/800197268'));
+ok('NIT escrito sin dígito: se calcula', nit('800197268') === '8001972684/800197268' && nit('899.999.068') === '8999990681/899999068');
+ok('NIT de persona natural', nit('63456789-' + runt.digitoVerificacion('63456789')) === '63456789' + runt.digitoVerificacion('63456789') + '/63456789');
+ok('la cédula no lleva dígito ni alterno', runt.documentoParaRunt('CC', '1.098.765-432').numero === '1098765432' && runt.documentoParaRunt('CC', '63456789').alterno === undefined);
 ok('documento vacío', runt.documentoParaRunt('CC', '') === null);
 
 const data = {
@@ -50,13 +55,13 @@ const sesionDeLaPeticion = async (_r: Request) => (globalThis as any).__sesion()
 const tmp = path.join(AQUI, '_tmp_funcion.ts');
 fs.writeFileSync(tmp, fuente);
 
-let guardado = null, usadas = 0, cromaModo = 'ok', gestion = [], sinTablaGestion = false;
+let guardado = null, usadas = 0, cromaModo = 'ok', gestion = [], sinTablaGestion = false, docPoliza = {};
 const cierres = [], llamadas = [];
 const json = (d, status = 200) => new Response(JSON.stringify(d), { status });
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url);
   if (u.startsWith('http://base')) {
-    if (u.includes('vw_polizas_busqueda')) return json([{ bien_asegurado: 'abc 123', obs_poliza: null, tipodoc_cliente: 'CC', doc_cliente: '63.456.789', cliente_id: 5 }]);
+    if (u.includes('vw_polizas_busqueda')) return json([{ bien_asegurado: 'abc 123', obs_poliza: null, tipodoc_cliente: 'CC', doc_cliente: '63.456.789', cliente_id: 5, ...docPoliza }]);
     if (u.includes('runt_gestion?placa')) return sinTablaGestion ? json({ message: 'no existe' }, 404) : json(gestion);
     if (u.includes('runt_gestion?on_conflict')) { gestion = [JSON.parse(init.body)]; return json([]); }
     if (u.includes('rpc/runt_reservar_cupo')) { if (usadas >= 2) return json(null); usadas++; return json(usadas); }
@@ -72,6 +77,7 @@ globalThis.fetch = async (url, init = {}) => {
   }
   if (cromaModo === 'falla') return json({ job: { status: 'failed' }, error: { code: 'runt_upstream' } }, 202);
   if (cromaModo === 'no-esta') return json({ data: { found: false } });
+  if (cromaModo === 'solo-sin-dv' && JSON.parse(init.body).document_number !== '800197268') return json({ data: { found: false } });
   return json({ data });
 };
 await import(pathToFileURL(tmp));
@@ -118,6 +124,27 @@ try {
   guardado = null;
   await pedir({ placa: 'ABC123', polizaId: 1 });
   ok('después consulta con el documento recordado', ultimoEnviado() === '11222333');
+
+  // NIT
+  gestion = []; guardado = null; docPoliza = { tipodoc_cliente: 'NIT', doc_cliente: '800.197.268-4' }; env.RUNT_TOPE_MENSUAL = '2';
+  const enviados = (desde) => llamadas.slice(desde).filter((l) => l.body).map((l) => JSON.parse(l.body).document_number).join(',');
+  cromaModo = 'ok'; usadas = 0; let m = llamadas.length;
+  await pedir({ placa: 'ABC123', polizaId: 1 });
+  ok('NIT: se consulta con el dígito y una sola vez si aparece', enviados(m) === '8001972684' && guardado.documento === '8001972684' && usadas === 1);
+  guardado = null; cromaModo = 'solo-sin-dv'; usadas = 0; m = llamadas.length;
+  const n1 = await pedir({ placa: 'ABC123', polizaId: 1 });
+  ok('NIT: si no aparece con el dígito, prueba sin él y cuenta las dos', n1.registro.encontrado === true && enviados(m) === '8001972684,800197268' && guardado.documento === '800197268' && usadas === 2);
+  m = llamadas.length;
+  ok('NIT: lo encontrado sin dígito se reutiliza', (await pedir({ placa: 'ABC123', polizaId: 1 })).guardado === true && llamadas.length === m);
+  usadas = 0; m = llamadas.length;
+  await pedir({ placa: 'ABC123', polizaId: 1, forzar: true });
+  ok('NIT: al repetir empieza por la forma que respondió', enviados(m) === '800197268' && usadas === 1);
+  guardado = { encontrado: false, documento: '800197268', consultado_en: new Date().toISOString(), soat_vence: null }; cromaModo = 'ok'; usadas = 0; m = llamadas.length;
+  await pedir({ placa: 'ABC123', polizaId: 1 });
+  ok('NIT: un "no encontrado" anterior sin dígito se vuelve a consultar', enviados(m) === '8001972684' && guardado.encontrado === true);
+  guardado = null; cromaModo = 'no-esta'; usadas = 0;
+  const n2 = await pedir({ placa: 'ABC123', polizaId: 1 });
+  ok('NIT: si no está de ninguna forma, queda guardado con el dígito', n2.registro.encontrado === false && guardado.documento === '8001972684');
 } finally {
   fs.rmSync(tmp, { force: true });
 }

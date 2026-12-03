@@ -129,35 +129,51 @@ Deno.serve(async (req: Request) => {
     if (!doc) return jsonError("El cliente de la póliza no tiene un documento válido.", 400);
 
     const [guardado] = await (await base(`vehiculos_runt?placa=eq.${placa}&select=*`)).json();
-    if (guardado && !body.forzar && guardado.documento === doc.numero && sirveGuardado(guardado, new Date())) {
+    // Lo encontrado vale con cualquiera de las dos formas del NIT; un "no encontrado" solo si ya
+    // se consultó con el dígito de verificación.
+    const mismoDocumento = guardado && (guardado.documento === doc.numero || (guardado.encontrado && guardado.documento === doc.alterno));
+    if (mismoDocumento && !body.forzar && sirveGuardado(guardado, new Date())) {
       return jsonOk({ registro: guardado, guardado: true });
     }
 
-    const id = await (await base("rpc/runt_reservar_cupo", { method: "POST", body: JSON.stringify({ p_usuario: Number(sesion.id), p_placa: placa, p_tope: TOPE }) })).json();
-    if (id === null) return jsonError(`Se llegó al tope de ${TOPE} consultas del mes.`, 429);
-    if (id === 0) return jsonError("Esa placa se está consultando en este momento.", 409);
+    // NIT: primero con el dígito de verificación y, si no aparece, sin él (como lo describe Croma).
+    // Si antes respondió sin el dígito, se empieza por ahí para no gastar dos consultas.
+    const formas = doc.alterno ? [doc.numero, doc.alterno] : [doc.numero];
+    if (formas.length > 1 && guardado?.encontrado && guardado.documento === doc.alterno) formas.reverse();
 
     let datos: unknown;
-    try {
-      datos = await consultarCroma(placa, doc.tipo, doc.numero);
-    } catch (e) {
-      const err = e instanceof ErrorCroma ? e : new ErrorCroma("E", "No se pudo consultar el RUNT.", 502);
-      await cerrarConsulta(id, err.estado, err.message);
-      return jsonError(err.message, err.http);
+    let ficha = extraerFicha(null);
+    let usado = doc.numero;
+    for (const [intento, numero] of formas.entries()) {
+      const id = await (await base("rpc/runt_reservar_cupo", { method: "POST", body: JSON.stringify({ p_usuario: Number(sesion.id), p_placa: placa, p_tope: TOPE }) })).json();
+      if (id === null) return jsonError(`Se llegó al tope de ${TOPE} consultas del mes.`, 429);
+      if (id === 0) return jsonError("Esa placa se está consultando en este momento.", 409);
+      try {
+        datos = await consultarCroma(placa, doc.tipo, numero);
+      } catch (e) {
+        const err = e instanceof ErrorCroma ? e : new ErrorCroma("E", "No se pudo consultar el RUNT.", 502);
+        await cerrarConsulta(id, err.estado, err.message);
+        return jsonError(err.message, err.http);
+      }
+      const leida = extraerFicha(datos);
+      await cerrarConsulta(id, leida.encontrado ? "O" : "N");
+      // Solo nombres de campos y la forma usada, nunca los valores.
+      console.log(`consultar-runt: encontrado=${leida.encontrado} tipo=${doc.tipo} intento=${intento + 1} con_dv=${doc.alterno ? numero !== doc.alterno : "-"} campos=${Object.keys((datos ?? {}) as object).join(",")}`);
+      ficha = leida;
+      if (leida.encontrado) {
+        usado = numero;
+        break;
+      }
     }
 
-    const ficha = extraerFicha(datos);
     const registro = {
       placa,
       ...ficha,
       consultado_en: new Date().toISOString(),
       usuario_id: Number(sesion.id),
       tipo_documento: doc.tipo,
-      documento: doc.numero,
+      documento: usado,
     };
-    // Solo los nombres de los campos que llegaron, nunca los valores.
-    console.log(`consultar-runt: encontrado=${ficha.encontrado} campos=${Object.keys((datos ?? {}) as object).join(",")}`);
-    await cerrarConsulta(id, ficha.encontrado ? "O" : "N");
     // Un documento de propietario equivocado no borra una ficha que ya se había encontrado.
     if (!(otro && !ficha.encontrado && guardado?.encontrado)) {
       await base("vehiculos_runt?on_conflict=placa", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify(registro) });
@@ -166,7 +182,7 @@ Deno.serve(async (req: Request) => {
       await base("runt_gestion?on_conflict=placa,cliente_id", {
         method: "POST",
         headers: { prefer: "resolution=merge-duplicates" },
-        body: JSON.stringify({ placa, cliente_id: clienteId, tipo_documento: otro.tipo, documento: otro.numero, usuario_id: Number(sesion.id), fecha: new Date().toISOString() }),
+        body: JSON.stringify({ placa, cliente_id: clienteId, tipo_documento: otro.tipo, documento: usado, usuario_id: Number(sesion.id), fecha: new Date().toISOString() }),
       });
     }
     return jsonOk({ registro, guardado: false });
