@@ -130,6 +130,8 @@ export async function llamarGemini(opciones: {
   temperatura?: number;
   esReintento?: boolean;
   etiqueta: string;
+  /// Documentos con datos personales delicados: no dejar en los registros nada de lo leído.
+  ocultarContenido?: boolean;
   /// Para el panel de consumo: quién llamó y qué archivo se leyó.
   consumo?: { usuarioId?: string; tipoArchivo?: string; bytes?: number };
 }): Promise<ResultadoGemini> {
@@ -232,7 +234,7 @@ export async function llamarGemini(opciones: {
 
   // Diagnóstico: una póliza cabe en ~1.000 tokens de salida. Si sale mucho más, se deja en el log
   // cómo empieza y cómo termina el texto (suele ser un bucle de repeticiones o de espacios).
-  if (finishReason === "MAX_TOKENS" || (uso.candidatesTokenCount ?? 0) > 3000) {
+  if (!opciones.ocultarContenido && (finishReason === "MAX_TOKENS" || (uso.candidatesTokenCount ?? 0) > 3000)) {
     console.warn(
       `${opciones.etiqueta}: salida muy larga (${uso.candidatesTokenCount ?? "?"} tokens, ${texto.length} caracteres) ` +
         `inicio=${JSON.stringify(texto.slice(0, 300))} fin=${JSON.stringify(texto.slice(-300))}`,
