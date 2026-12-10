@@ -20,6 +20,8 @@ ok('documento sin puntos y textos recortados', r.numero_documento === '1234567' 
 ok('fechas imposibles quedan vacías', r.fecha_diligenciamiento === '2026-04-20' && r.fecha_nacimiento === null);
 ok('cifras y sí/no solo con el tipo correcto', r.activos === 60000000 && r.pasivos === null && r.ingresos_mensuales === null && r.es_pep === false && r.vivienda_propia === null);
 ok('solo campos conocidos', !('otro' in r) && r.campos_dudosos.join() === 'nombres');
+const t = limpiar({ productos_extranjero: [{ entidad: ' BANCO  X ', monto: '$0', otra: 'x' }, { monto: '$0' }, {}, 'texto'], personas_pep: 'no' });
+ok('cuadros: solo columnas conocidas y sin filas vacías', JSON.stringify(t.productos_extranjero) === '[{"entidad":"BANCO X","monto":"$0"}]' && t.personas_pep.length === 0);
 ok('respuesta vacía no rompe', limpiar(null).es_sarlaft === false);
 
 let atender, nivel = 'E', llamadasIA = 0, opcionesIA = null;
