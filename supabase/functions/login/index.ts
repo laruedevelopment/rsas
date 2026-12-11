@@ -12,9 +12,11 @@ const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const JWT_SECRET = Deno.env.get("LOGIN_JWT_SECRET");
 
-// Duración de la sesión: 12 horas (una jornada). No hay refresh token —
-// pasado ese tiempo, la próxima consulta falla y hay que loguearse de nuevo.
-const EXPIRACION_SEGUNDOS = 12 * 60 * 60;
+// Duración de la sesión: 14 días, para que el asesor no tenga que entrar cada mañana. No hay refresh
+// token: pasado ese tiempo hay que loguearse de nuevo. Un usuario desactivado pierde el acceso al
+// instante (la base lo valida en cada consulta), no cuando vence el token. No pasar de ~24 días: la
+// aplicación programa el cierre con setTimeout, que no admite más.
+const EXPIRACION_SEGUNDOS = 14 * 24 * 60 * 60;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
