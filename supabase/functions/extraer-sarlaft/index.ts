@@ -16,6 +16,7 @@ import {
   sesionDeLaPeticion,
 } from "../_shared/comun.ts";
 import { ESQUEMA, INSTRUCCIONES, limpiar } from "../_shared/sarlaft.ts";
+import { recortarPdf } from "../_shared/pdf.ts";
 
 /// Pregunta a la base, con la sesión de quien llama, si puede registrar. Si falla, no.
 async function puedeRegistrar(req: Request): Promise<boolean> {
@@ -34,6 +35,8 @@ async function puedeRegistrar(req: Request): Promise<boolean> {
     return false;
   }
 }
+
+const MAX_PAGINAS = 12;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
@@ -60,10 +63,12 @@ Deno.serve(async (req) => {
   if (!(await consumirCupoIA(sesion.id))) return jsonError(MENSAJE_TOPE_IA, 429);
 
   try {
+    // El formulario y sus anexos caben de sobra; evita pagar por un expediente entero subido por error.
+    const archivo = mimeType === "application/pdf" ? (await recortarPdf(fileBase64, MAX_PAGINAS)).base64 : fileBase64;
     const resultado = await llamarGemini({
       etiqueta: "extraer-sarlaft",
       instrucciones: INSTRUCCIONES,
-      partes: [{ inlineData: { mimeType, data: fileBase64 } }],
+      partes: [{ inlineData: { mimeType, data: archivo } }],
       schema: ESQUEMA,
       maxOutputTokens: 8192,
       ocultarContenido: true,

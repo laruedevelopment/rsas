@@ -197,7 +197,8 @@ export async function llamarGemini(opciones: {
 
   if (!res.ok) {
     const detalle = await res.text();
-    console.error(`${opciones.etiqueta}: Gemini ${res.status}`, detalle.slice(0, 2000));
+    // Con contenido sensible solo se anota el estado: el cuerpo del error podría repetir datos del documento.
+    console.error(`${opciones.etiqueta}: Gemini ${res.status}`, opciones.ocultarContenido ? "" : detalle.slice(0, 2000));
     await anotar(`http_${res.status}`);
     if (res.status === 429) {
       return { ok: false, error: "Se alcanzó el límite de uso de la IA. Intente de nuevo en un minuto.", status: 429 };

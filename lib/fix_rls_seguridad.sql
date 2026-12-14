@@ -1,3 +1,4 @@
+-- ⚠ OBSOLETO: NO VOLVER A EJECUTAR. Abre todas las tablas a cualquier sesión y reabre las funciones de recuperar clave.
 -- ═══════════════════════════════════════════════════════════════════════════
 -- Fix de seguridad: habilita Row Level Security en TODAS las tablas de
 -- public (hoy están abiertas a cualquiera con la anon key, sin pasar por el

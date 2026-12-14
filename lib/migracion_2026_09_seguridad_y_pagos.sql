@@ -1,3 +1,4 @@
+-- ⚠ NO VOLVER A EJECUTAR sobre una base al día: vuelve a crear acceso total en todas las tablas.
 -- ═══════════════════════════════════════════════════════════════════════════
 -- Migración septiembre 2026: seguridad por rol + cálculo de pagos en la base
 --
