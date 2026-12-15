@@ -36,11 +36,15 @@ Deno.serve(async (req: Request) => {
     return jsonError("Falta configurar LOGIN_JWT_SECRET en los secrets de Supabase.", 500);
   }
 
-  let body: { apodo?: string; clave?: string };
+  let body: { accion?: string; apodo?: string; clave?: string; correo?: string; claveNueva?: string };
   try {
     body = await req.json();
   } catch {
     return jsonError("Body inválido, se esperaba JSON.", 400);
+  }
+
+  if (body.accion === "recuperar") {
+    return await recuperarClave(body.apodo ?? "", body.correo ?? "", body.claveNueva ?? "");
   }
 
   const apodo = (body.apodo ?? "").trim();
@@ -89,6 +93,39 @@ Deno.serve(async (req: Request) => {
     return jsonError("No se pudo iniciar sesión. Intente de nuevo en un momento.", 500);
   }
 });
+
+/// "¿Olvidó su contraseña?": usuario + correo registrado → contraseña nueva (ver recuperar_clave.sql).
+/// No inicia sesión: la persona entra después con su contraseña nueva.
+async function recuperarClave(apodo: string, correo: string, claveNueva: string): Promise<Response> {
+  apodo = apodo.trim();
+  correo = correo.trim();
+  if (!apodo || !correo || !claveNueva) {
+    return jsonError("Escriba su usuario, su correo y la contraseña nueva.", 400);
+  }
+  if (apodo.length > 64 || correo.length > 200 || claveNueva.length > 128) {
+    return jsonError("Usuario o correo incorrectos.", 401);
+  }
+  try {
+    const res = await rpc("recuperar_clave", { p_apodo: apodo, p_correo: correo, p_nueva: claveNueva }, SERVICE_ROLE_KEY);
+    if (!res.ok) throw new Error(`recuperar_clave ${res.status}: ${await res.text()}`);
+    const r = await res.json();
+    if (r === "ok") {
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { ...CORS_HEADERS, "content-type": "application/json" },
+      });
+    }
+    if (r === "bloqueado") {
+      return jsonError("Demasiados intentos fallidos. Espere 15 minutos e intente de nuevo.", 429);
+    }
+    if (r === "corta") {
+      return jsonError("La contraseña nueva debe tener entre 8 y 128 caracteres.", 400);
+    }
+    return jsonError("El usuario y el correo no coinciden con los registrados.", 401);
+  } catch (e) {
+    console.error("login: error al recuperar la clave", e);
+    return jsonError("No se pudo cambiar la contraseña. Intente de nuevo en un momento.", 500);
+  }
+}
 
 type Usuario = Record<string, unknown> & { id: number; apodo_usuario: string; rol: string };
 
