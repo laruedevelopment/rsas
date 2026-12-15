@@ -7,7 +7,7 @@
 // póliza nueva de vehículo (cualquier usuario, solo sobre pólizas recién creadas).
 
 import { CORS_HEADERS, jsonError, jsonOk, sesionDeLaPeticion } from "../_shared/comun.ts";
-import { DIAS_SOAT_VIGENTE, documentoParaRunt, esPolizaDeVehiculo, extraerFicha, normalizarPlaca, sirveGuardado } from "../_shared/runt.ts";
+import { DIAS_SOAT_VIGENTE, MINUTOS_REPETIR, documentoParaRunt, esPolizaDeVehiculo, extraerFicha, normalizarPlaca, sirveGuardado } from "../_shared/runt.ts";
 
 const CROMA = "https://api.croma.run";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
@@ -65,14 +65,16 @@ function mensajeDe(status: number, cuerpo: Respuesta): string {
 
 async function consultarCroma(placa: string, tipo: string, numero: string): Promise<unknown> {
   const inicio = Date.now();
-  const dia = new Date().toISOString().slice(0, 10);
+  // Mismo bloque de tiempo que la regla de reutilizar lo guardado: reintentar en esos minutos no cobra
+  // dos veces, pero una consulta de otro día (o de unas horas después) es un trabajo nuevo y trae datos nuevos.
+  const bloque = Math.floor(Date.now() / (MINUTOS_REPETIR * 60_000));
   const auth = { Authorization: `Bearer ${CROMA_KEY}`, "Content-Type": "application/json" };
   let res: Response;
   try {
     res = await fetch(`${CROMA}/co/runt/vehicle-by-plate/v1`, {
       method: "POST",
-      // La misma clave el mismo día devuelve el mismo trabajo: reintentar no cobra dos veces.
-      headers: { ...auth, Prefer: "wait=50", "Idempotency-Key": `segurapp-${placa}-${numero}-${dia}` },
+      // La misma clave devuelve el mismo trabajo mientras dure el bloque de tiempo.
+      headers: { ...auth, Prefer: "wait=50", "Idempotency-Key": `segurapp-${placa}-${numero}-${bloque}` },
       body: JSON.stringify({ plate: placa, document_number: numero, document_type: tipo }),
       signal: AbortSignal.timeout(60_000),
     });
@@ -173,7 +175,7 @@ Deno.serve(async (req: Request) => {
     // Lo encontrado vale con cualquiera de las dos formas del NIT; un "no encontrado" solo si ya
     // se consultó con el dígito de verificación.
     const mismoDocumento = guardado && (guardado.documento === doc.numero || (guardado.encontrado && guardado.documento === doc.alterno));
-    if (mismoDocumento && !body.forzar && sirveGuardado(guardado, new Date())) {
+    if (mismoDocumento && sirveGuardado(guardado, new Date(), body.forzar === true)) {
       const recordatorio = sinRecordatorio ? null : await recordar(polizaId, placa, guardado.soat_vence, Number(sesion.id));
       return jsonOk({ registro: guardado, guardado: true, recordatorio });
     }

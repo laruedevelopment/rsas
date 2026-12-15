@@ -133,13 +133,23 @@ export function extraerFicha(data: unknown): FichaRunt {
   };
 }
 
-/** ¿Sirve lo ya guardado, sin gastar otra consulta? */
-export function sirveGuardado(r: { encontrado: boolean; soat_vence: string | null; consultado_en: string }, hoy: Date): boolean {
-  const dias = (hoy.getTime() - new Date(r.consultado_en).getTime()) / 86_400_000;
-  if (r.encontrado && r.soat_vence) {
+/** Si alguien pide consultar de nuevo, solo se reutiliza lo consultado hace menos de esto (doble clic, reintentos). */
+export const MINUTOS_REPETIR = 15;
+
+/**
+ * ¿Sirve lo ya guardado, sin gastar otra consulta?
+ * - Consulta pedida a mano ([forzado]): solo si es de hace muy poco; si no, se consulta de verdad.
+ * - SOAT con más de 45 días por delante: no cambia, no se vuelve a preguntar.
+ * - SOAT por vencer o vencido, o vehículo sin SOAT conocido (puede haber comprado uno): una vez al día.
+ * - Vehículo no encontrado: cada 20 días.
+ */
+export function sirveGuardado(r: { encontrado: boolean; soat_vence: string | null; consultado_en: string }, hoy: Date, forzado = false): boolean {
+  const horas = (hoy.getTime() - new Date(r.consultado_en).getTime()) / 3_600_000;
+  if (forzado) return horas < MINUTOS_REPETIR / 60;
+  if (!r.encontrado) return horas < 20 * 24;
+  if (r.soat_vence) {
     const faltan = (new Date(`${r.soat_vence}T00:00:00`).getTime() - hoy.getTime()) / 86_400_000;
-    // SOAT con tiempo: no se vuelve a preguntar. Por vencer o vencido: una vez cada semana como mucho.
-    return faltan > 45 || dias < 7;
+    if (faltan > 45) return true;
   }
-  return dias < 20;
+  return horas < 24;
 }

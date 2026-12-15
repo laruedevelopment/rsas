@@ -38,7 +38,10 @@ ok('no guarda lo que no sirve', !JSON.stringify(f).includes('NO-GUARDAR'));
 ok('no encontrado no guarda ficha', runt.extraerFicha({ found: false }).encontrado === false && Object.keys(runt.extraerFicha({ found: false }).datos).length === 0);
 const hoy = new Date('2026-12-02T12:00:00');
 ok('SOAT con tiempo no se vuelve a consultar', runt.sirveGuardado({ encontrado: true, soat_vence: '2027-08-01', consultado_en: '2026-06-01' }, hoy));
-ok('SOAT por vencer se puede reconsultar a la semana', !runt.sirveGuardado({ encontrado: true, soat_vence: '2026-12-10', consultado_en: '2026-11-01' }, hoy) && runt.sirveGuardado({ encontrado: true, soat_vence: '2026-12-10', consultado_en: '2026-12-01' }, hoy));
+ok('SOAT por vencer o vencido se reconsulta pasado un día', !runt.sirveGuardado({ encontrado: true, soat_vence: '2026-12-10', consultado_en: '2026-12-01' }, hoy) && runt.sirveGuardado({ encontrado: true, soat_vence: '2026-12-10', consultado_en: '2026-12-02T03:00:00' }, hoy) && !runt.sirveGuardado({ encontrado: true, soat_vence: '2026-11-20', consultado_en: '2026-12-01' }, hoy));
+ok('vehículo sin SOAT conocido se reconsulta pasado un día', !runt.sirveGuardado({ encontrado: true, soat_vence: null, consultado_en: '2026-12-01' }, hoy) && runt.sirveGuardado({ encontrado: true, soat_vence: null, consultado_en: '2026-12-02T03:00:00' }, hoy));
+ok('no encontrado se reconsulta a los 20 días', runt.sirveGuardado({ encontrado: false, soat_vence: null, consultado_en: '2026-11-20' }, hoy) && !runt.sirveGuardado({ encontrado: false, soat_vence: null, consultado_en: '2026-11-10' }, hoy));
+ok('consulta a mano: solo se reutiliza lo de hace menos de 15 minutos', runt.sirveGuardado({ encontrado: true, soat_vence: '2026-12-10', consultado_en: '2026-12-02T11:50:00' }, hoy, true) && !runt.sirveGuardado({ encontrado: true, soat_vence: '2026-12-10', consultado_en: '2026-12-02T11:30:00' }, hoy, true) && !runt.sirveGuardado({ encontrado: true, soat_vence: '2027-08-01', consultado_en: '2026-12-02T10:00:00' }, hoy, true));
 
 // ── La función completa ─────────────────────────────────────────────────────
 const env = { SUPABASE_URL: 'http://base', SUPABASE_SERVICE_ROLE_KEY: 's', CROMA_API_KEY: 'k', RUNT_TOPE_MENSUAL: '2' };
@@ -139,6 +142,9 @@ try {
   m = llamadas.length;
   ok('NIT: lo encontrado sin dígito se reutiliza', (await pedir({ placa: 'ABC123', polizaId: 1 })).guardado === true && llamadas.length === m);
   usadas = 0; m = llamadas.length;
+  const antes = await pedir({ placa: 'ABC123', polizaId: 1, forzar: true });
+  ok('repetir a mano a los pocos minutos reutiliza lo guardado', antes.guardado === true && llamadas.length === m && usadas === 0);
+  guardado = { ...guardado, consultado_en: new Date(Date.now() - 3_600_000).toISOString() };
   await pedir({ placa: 'ABC123', polizaId: 1, forzar: true });
   ok('NIT: al repetir empieza por la forma que respondió', enviados(m) === '800197268' && usadas === 1);
   guardado = { encontrado: false, documento: '800197268', consultado_en: new Date().toISOString(), soat_vence: null }; cromaModo = 'ok'; usadas = 0; m = llamadas.length;
