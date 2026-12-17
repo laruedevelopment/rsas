@@ -72,6 +72,7 @@ Deno.serve(async (req) => {
       schema: ESQUEMA,
       maxOutputTokens: 8192,
       ocultarContenido: true,
+      resolucionAlta: true,
       consumo: {
         usuarioId: sesion.id,
         tipoArchivo: mimeType === "application/pdf" ? "pdf" : "imagen",

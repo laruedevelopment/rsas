@@ -132,6 +132,9 @@ export async function llamarGemini(opciones: {
   etiqueta: string;
   /// Documentos con datos personales delicados: no dejar en los registros nada de lo leído.
   ocultarContenido?: boolean;
+  /// Lee las páginas con la mayor resolución (letra a mano, cifras pequeñas). Cuesta más tokens de entrada;
+  /// si el modelo no acepta el parámetro, se reintenta sin él.
+  resolucionAlta?: boolean;
   /// Para el panel de consumo: quién llamó y qué archivo se leyó.
   consumo?: { usuarioId?: string; tipoArchivo?: string; bytes?: number };
 }): Promise<ResultadoGemini> {
@@ -143,7 +146,7 @@ export async function llamarGemini(opciones: {
   const url =
     `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
-  const pedir = (conThinking: boolean) =>
+  const pedir = (conThinking: boolean, conResolucion = !!opciones.resolucionAlta) =>
     fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": GOOGLE_API_KEY },
@@ -154,6 +157,7 @@ export async function llamarGemini(opciones: {
           responseMimeType: "application/json",
           responseSchema: opciones.schema,
           maxOutputTokens: opciones.maxOutputTokens,
+          ...(conResolucion ? { mediaResolution: "MEDIA_RESOLUTION_HIGH" } : {}),
           ...(opciones.temperatura != null ? { temperature: opciones.temperatura } : {}),
           ...(conThinking ? { thinkingConfig: { thinkingLevel: NIVEL_PENSAMIENTO } } : {}),
         },
@@ -180,13 +184,20 @@ export async function llamarGemini(opciones: {
   let res: Response;
   try {
     res = await pedir(true);
-    // Si el modelo configurado no acepta thinkingLevel, se reintenta sin él
+    // Si el modelo configurado no acepta thinkingLevel o la resolución alta, se reintenta sin ello
     // en vez de dejar la extracción rota.
+    if (res.status === 400 && opciones.resolucionAlta) {
+      const detalle = await res.clone().text();
+      if (/resolution/i.test(detalle) && !/thinking/i.test(detalle)) {
+        console.warn(`${opciones.etiqueta}: el modelo no acepta mediaResolution, se reintenta sin él`);
+        res = await pedir(true, false);
+      }
+    }
     if (res.status === 400) {
       const detalle = await res.clone().text();
       if (/thinking/i.test(detalle)) {
         console.warn(`${opciones.etiqueta}: el modelo no acepta thinkingLevel, se reintenta sin él`);
-        res = await pedir(false);
+        res = await pedir(false, !!opciones.resolucionAlta);
       }
     }
   } catch (e) {
